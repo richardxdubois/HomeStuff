@@ -5,6 +5,7 @@
 # Usage:
 #   ./mac_audit.sh            # normal run, no admin password needed
 #   ./mac_audit.sh --sudo     # also sizes system folders (/private/var, /Library, ...); asks for your password
+# The report is saved on your Desktop as mac_audit_<hostname>_<date>.txt
 #
 # Tip: run with   bash mac_audit.sh   if the file is not executable (chmod +x mac_audit.sh).
 
@@ -14,6 +15,7 @@ USE_SUDO=0
 HOST=$(scutil --get LocalHostName 2>/dev/null || hostname -s)
 STAMP=$(date +%Y-%m-%d)
 OUT="$HOME/Desktop/mac_audit_${HOST}_${STAMP}.txt"
+mkdir -p "$HOME/Desktop" 2>/dev/null
 
 top() {
   # top N sizes of the paths given as arguments (spaces are fine)
@@ -57,6 +59,12 @@ du -sh "$HOME/Library/Application Support/MobileSync/Backup" 2>/dev/null || echo
 
 section "Downloads, Desktop, Documents, Music, Movies, Pictures"
 top 10 "$HOME/Downloads" "$HOME/Desktop" "$HOME/Documents" "$HOME/Music" "$HOME/Movies" "$HOME/Pictures"
+
+section "~/Documents, largest subfolders and files"
+top 20 "$HOME"/Documents/* "$HOME"/Documents/.[!.]*
+
+section "Largest individual files under ~/Documents (over 200 MB)"
+find "$HOME/Documents" -type f -size +200M -exec du -h {} + 2>/dev/null | sort -h | tail -n 15
 
 section "Time Machine local snapshots"
 tmutil listlocalsnapshots / 2>/dev/null || echo "none or not permitted"
