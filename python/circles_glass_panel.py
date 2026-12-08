@@ -198,6 +198,67 @@ def render_png(p, path, dpi=100, line_px=4):
     return N
 
 
+def export_file(p, folder, name, dpi, depth):
+    """Write the analyzer PNG; returns (path, pixels, analyzer_command)."""
+    name = (name or "").strip() or "circles_glass_panel_pattern.png"
+    if not name.lower().endswith(".png"):
+        name += ".png"
+    folder = Path(folder).expanduser()
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    n = render_png(p, path, dpi=int(dpi))
+    cmd = (f"python analyze_glass_pattern.py {path} --panel-width {p['panel'] + 2 * depth:g} "
+           f"--zinc-channel-depth {depth:g} -o ./output")
+    return path, n, cmd
+
+
+# ----------------------------------------------------------------- command line
+def parse_args(argv=None):
+    """All parameters can be set on the command line (inches). Under bokeh serve,
+    put them after --args:  bokeh serve --show circles_glass_panel.py --args --panel 24
+    """
+    import argparse
+    ap = argparse.ArgumentParser(
+        description="Glass panel designer. Dimensions in inches; flags set the initial "
+                    "values (the app's widgets can still change them).")
+    labels = dict(panel="glass size (side of square, inside the zinc)",
+                  ring_od="ring outer diameter", ring_w="ring band width",
+                  center="center rondelle diameter", clr="clearance added to every radius")
+    for k, v in DEFAULTS.items():
+        flags = ["--" + k.lower().replace("_", "-")]
+        if k == "clr":
+            flags.append("--clearance")
+        if k.startswith("off_"):
+            h = f"radial nudge of {k[4:]} (+ = outward)"
+        elif k in CORNER_ANGLE:
+            h = f"{k} corner rondelle diameter"
+        elif k in ("top", "bottom", "left", "right"):
+            h = f"{k} jewel diameter"
+        else:
+            h = labels.get(k, k)
+        ap.add_argument(*flags, dest=k, type=float, default=v, help=f"{h} (default {v:g})")
+    ap.add_argument("--dpi", type=int, default=100, help="export pixels per inch (default 100)")
+    ap.add_argument("--channel-depth", type=float, default=0.25,
+                    help="zinc channel depth for the analyzer command (default 0.25)")
+    ap.add_argument("--out-dir", default=str(Path(__file__).resolve().parent),
+                    help="export folder (default: folder containing this script)")
+    ap.add_argument("--out-name", default="circles_glass_panel_pattern.png",
+                    help="export filename (default circles_glass_panel_pattern.png)")
+    ap.add_argument("--export", action="store_true",
+                    help="write the PNG and exit, without starting the app "
+                         "(run with plain python, not bokeh serve)")
+    return ap.parse_args(argv)
+
+
+ARGS = parse_args()
+DEFAULTS.update({k: getattr(ARGS, k) for k in DEFAULTS})
+
+if ARGS.export:
+    _path, _n, _cmd = export_file(DEFAULTS, ARGS.out_dir, ARGS.out_name, ARGS.dpi, ARGS.channel_depth)
+    print(f"Wrote {_n}x{_n} px to {_path}\n{_cmd}")
+    raise SystemExit(0)
+
+
 # ----------------------------------------------------------------- app
 def make_spinner(title, key, low=0.1, step=0.0625):
     return Spinner(title=title, value=DEFAULTS[key], low=low, step=step, width=130)
@@ -248,32 +309,23 @@ for s in spin.values():
     s.on_change("value", lambda attr, old, new: update())
 update()
 
-export_dir = TextInput(title="Output folder", width=270,
-                       value=str(Path(__file__).resolve().parent))
-export_name = TextInput(title="Filename", width=270, value="circles_glass_panel_pattern.png")
-dpi_spin = Spinner(title="Export px/inch", value=100, low=25, step=25, width=130)
-depth_spin = Spinner(title="Zinc channel depth", value=0.25, low=0, step=0.0625, width=130)
+export_dir = TextInput(title="Output folder", width=270, value=ARGS.out_dir)
+export_name = TextInput(title="Filename", width=270, value=ARGS.out_name)
+dpi_spin = Spinner(title="Export px/inch", value=ARGS.dpi, low=25, step=25, width=130)
+depth_spin = Spinner(title="Zinc channel depth", value=ARGS.channel_depth, low=0, step=0.0625, width=130)
 export_btn = Button(label="Export for analyzer", button_type="primary", width=270)
 export_msg = Div(text="", width=300)
 
 
 def do_export():
     p = {k: s.value for k, s in spin.items()}
-    name = export_name.value.strip() or "circles_glass_panel_pattern.png"
-    if not name.lower().endswith(".png"):
-        name += ".png"
     try:
-        folder = Path(export_dir.value).expanduser()
-        folder.mkdir(parents=True, exist_ok=True)
-        path = folder / name
-        n = render_png(p, path, dpi=int(dpi_spin.value))
+        path, n, cmd = export_file(p, export_dir.value, export_name.value,
+                                   dpi_spin.value, depth_spin.value)
     except Exception as e:  # show the problem in the page
         export_msg.text = f"<b style='color:#c00'>Export failed: {e}</b>"
         return
-    outer = p["panel"] + 2 * depth_spin.value
-    export_msg.text = (f"Wrote {n}x{n} px to {path}. Run:<br><code>python analyze_glass_pattern.py "
-                       f"{path} --panel-width {outer:g} "
-                       f"--zinc-channel-depth {depth_spin.value:g} -o ./output</code>")
+    export_msg.text = f"Wrote {n}x{n} px to {path}. Run:<br><code>{cmd}</code>"
 
 
 export_btn.on_click(do_export)
