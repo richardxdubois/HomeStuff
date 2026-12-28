@@ -16,13 +16,16 @@ Layout rules
 * Four corner rondelles centered on the diagonals at the ring's mid-line radius.
 * Four small rondelles on the axes at a radius halfway between the center
   rondelle's edge and the ring's inner edge.
+* Optional halo: a ring of width halo_w around each corner circle, divided into
+  halo_n arc segments by radial dividers (halo_phase = 0 puts one on the
+  diagonal). The main ring stops at the halo's outer edge instead of the circle.
 """
 from pathlib import Path
 
 import numpy as np
 from bokeh.io import curdoc
 from bokeh.layouts import column, row
-from bokeh.models import (Button, Circle, ColumnDataSource, Div, MultiLine, Spinner,
+from bokeh.models import (Button, CheckboxGroup, Circle,ColumnDataSource, Div, MultiLine, Spinner,
                           TextInput)
 from bokeh.plotting import figure
 
@@ -38,6 +41,11 @@ DEFAULTS = dict(
     # radial nudges (inches, + = outward from center) for the 8 outer pieces
     off_TL=0.0, off_TR=0.0, off_BL=0.0, off_BR=0.0,
     off_top=0.0, off_bottom=0.0, off_left=0.0, off_right=0.0,
+    # halo ring around each corner circle
+    halo_n=9,          # number of arc segments (0 = no halos)
+    halo_w=0.5,        # halo band width (radial)
+    halo_phase=0.0,    # degrees; 0 = a divider lies on the diagonal
+    halo_center=False, # True: shift by half a segment so a segment is centered on the diagonal
 )
 
 CORNER_ANGLE = dict(TR=45.0, TL=135.0, BL=225.0, BR=315.0)  # degrees
@@ -110,20 +118,43 @@ def build(p):
                 ("bottom", 0, -(ds + off("bottom")), rad("bottom")),
                 ("left", -(ds + off("left")), 0, rad("left")),
                 ("right", ds + off("right"), 0, rad("right"))]
-    cl = [(x, y, r) for _, x, y, r in circles]
 
-    # straight lines (axes + diagonals), clipped by every circle
+    # ---- halo: a ring of width halo_w around each corner circle, split into
+    # halo_n arc segments by radial dividers (one divider lies on the diagonal
+    # when halo_phase = 0). halo_n = 0 turns the halos off.
+    hn = int(p.get("halo_n", 0))
+    hw = p.get("halo_w", 0.0) if hn > 0 else 0.0
+    hphase = p.get("halo_phase", 0.0)
+    if hn > 0 and p.get("halo_center"):
+        hphase += 180.0 / hn                 # center a segment on the diagonal
+    corners = [cc for cc in circles if cc[0] in CORNER_ANGLE]
+    divs = []                                # divider segments across each halo band
+    if hn > 0:
+        for name, cx, cy, r in corners:
+            circles.append((name + "_halo", cx, cy, r + hw))
+            for k in range(hn):
+                phi = np.radians(CORNER_ANGLE[name] + hphase + k * 360.0 / hn)
+                u = np.array([np.cos(phi), np.sin(phi)])
+                divs.append(((cx + r * u[0], cy + r * u[1]),
+                             (cx + (r + hw) * u[0], cy + (r + hw) * u[1])))
+
+    # lines and ring arcs see the halo's OUTER edge (corner circle if no halo)
+    cl = [(x, y, r +(hw if n in CORNER_ANGLE else 0.0))
+          for (n, x, y, r) in circles if not n.endswith("_halo")]
+
+    # straight lines (axes + diagonals), clipped by every circle / halo disc
     segs = []
     for p0, p1 in [((-h, 0), (h, 0)), ((0, -h), (0, h)),
                    ((-h, -h), (h, h)), ((-h, h), (h, -h))]:
         segs += clip_segment(p0, p1, cl)
+    segs += divs
 
-    # ring arcs, clipped by the corner rondelles only
+    # ring arcs, clipped by the corner circles (or their halos)
     arcs = []
     for R in (Ro, Ri):
         ex = []
         for name, ang in CORNER_ANGLE.items():
-            r = rad(name)
+            r = rad(name) + hw
             dc = Rmid + off(name)           # actual distance of that rondelle's center
             arg = (R * R + dc ** 2 - r * r) / (2 * R * dc)
             if arg < 1:
@@ -151,7 +182,9 @@ def check(circles, info):
         for j in range(i + 1, len(circles)):
             n1, x1, y1, r1 = circles[i]
             n2, x2, y2, r2 = circles[j]
-            g = np.hypot(x1 - x2, y1 - y2) - r1 - r2
+            if n1 == n2 + "_halo" or n2 == n1 + "_halo":
+                continue                      # a corner circle and its own halo
+            g =np.hypot(x1 - x2, y1 - y2) - r1 - r2
             mingap = min(mingap, g)
             if g < 0:
                 msgs.append(f"<b style='color:#c00'>{n1} overlaps {n2} by {-g:.2f}\"</b>")
@@ -226,6 +259,13 @@ def parse_args(argv=None):
                   center="center rondelle diameter", clr="clearance added to every radius")
     for k, v in DEFAULTS.items():
         flags = ["--" + k.lower().replace("_", "-")]
+        if k == "halo_center":
+            # bare flag = on; also accepts an explicit 0/1/true/false/yes/no
+            ap.add_argument(*flags, dest=k, nargs="?", const=True, default=v,
+                            type=lambda s: s.strip().lower() in ("1", "true", "yes", "on", "y"),
+                            help="center a halo segment on the diagonal (shifts by half a "
+                                 "segment). Bare flag = on; or give 0/1")
+            continue
         if k == "clr":
             flags.append("--clearance")
         if k.startswith("off_"):
@@ -236,12 +276,19 @@ def parse_args(argv=None):
             h = f"{k} jewel diameter"
         else:
             h = labels.get(k, k)
-        ap.add_argument(*flags, dest=k, type=float, default=v, help=f"{h} (default {v:g})")
+        if k == "halo_n":
+            h = "number of arc segments in each corner halo (0 = no halos)"
+        elif k == "halo_w":
+            h = "halo band width"
+        elif k == "halo_phase":
+            h = "halo rotation in degrees (0 = divider on the diagonal)"
+        ap.add_argument(*flags, dest=k, type=int if k == "halo_n" else float,
+                        default=v, help=f"{h} (default {v:g})")
     ap.add_argument("--dpi", type=int, default=100, help="export pixels per inch (default 100)")
     ap.add_argument("--channel-depth", type=float, default=0.25,
                     help="zinc channel depth for the analyzer command (default 0.25)")
-    ap.add_argument("--out-dir", default=str(Path(__file__).resolve().parent),
-                    help="export folder (default: folder containing this script)")
+    ap.add_argument("--out-dir", default=str(Path.cwd()),
+                    help="export folder (default: current working directory)")
     ap.add_argument("--out-name", default="circles_glass_panel_pattern.png",
                     help="export filename (default circles_glass_panel_pattern.png)")
     ap.add_argument("--export", action="store_true",
@@ -275,6 +322,9 @@ spin = {
     "left": make_spinner("Small left dia", "left"), "right": make_spinner("Small right dia", "right"),
     "clr": make_spinner("Clearance (per radius)", "clr", low=0, step=0.015625),
 }
+spin["halo_n"] = make_spinner("Halo segments (0=off)", "halo_n", low=0, step=1)
+spin["halo_w"] = make_spinner("Halo width", "halo_w", low=0.05, step=0.03125)
+spin["halo_phase"] = make_spinner("Halo rotation (deg)", "halo_phase", low=-180, step=1)
 for _n in CORNER_ANGLE:
     spin["off_" + _n] = make_spinner(f"Nudge {_n}", "off_" + _n, low=-3, step=0.03125)
 for _n in ("top", "bottom", "left", "right"):
@@ -293,8 +343,18 @@ fig.add_glyph(circ_src, Circle(x="x", y="y", radius="r", fill_color="white",
 fig.toolbar.logo = None
 
 
+halo_center_cb = CheckboxGroup(labels=["Center a halo segment on the diagonal"],
+                               active=[0] if DEFAULTS["halo_center"] else [])
+
+
+def params():
+    p = {k: s.value for k, s in spin.items()}
+    p["halo_center"] = 0 in halo_center_cb.active
+    return p
+
+
 def update():
-    p ={k: s.value for k, s in spin.items()}
+    p = params()
     circles, xs, ys, info = build(p)
     circ_src.data = dict(x=[c[1] for c in circles], y=[c[2] for c in circles],
                          r=[c[3] for c in circles])
@@ -307,6 +367,7 @@ def update():
 
 for s in spin.values():
     s.on_change("value", lambda attr, old, new: update())
+halo_center_cb.on_change("active", lambda attr, old, new: update())
 update()
 
 export_dir = TextInput(title="Output folder", width=270, value=ARGS.out_dir)
@@ -318,7 +379,7 @@ export_msg = Div(text="", width=300)
 
 
 def do_export():
-    p = {k: s.value for k, s in spin.items()}
+    p = params()
     try:
         path, n, cmd = export_file(p, export_dir.value, export_name.value,
                                    dpi_spin.value, depth_spin.value)
@@ -334,6 +395,8 @@ controls = column(
     Div(text="<b>Overall</b> (glass size, inside the zinc)"), row(spin["panel"], spin["ring_od"]), row(spin["ring_w"], spin["center"]),
     Div(text="<b>Corner rondelles</b>"), row(spin["TL"], spin["TR"]), row(spin["BL"], spin["BR"]),
     Div(text="<b>Small rondelles</b>"), row(spin["top"], spin["bottom"]), row(spin["left"], spin["right"]),
+    Div(text="<b>Corner halos</b>"),
+    row(spin["halo_n"], spin["halo_w"]), row(spin["halo_phase"]), halo_center_cb,
     Div(text="<b>Clearance &amp; radial nudges</b> (inches; + = outward)"),
     row(spin["clr"]),
     row(spin["off_TL"], spin["off_TR"]), row(spin["off_BL"], spin["off_BR"]),
